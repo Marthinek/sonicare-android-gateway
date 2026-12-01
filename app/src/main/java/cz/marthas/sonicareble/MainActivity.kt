@@ -426,15 +426,19 @@ class MainActivity : AppCompatActivity() {
     private var condorGattWritePumpRunning = false
     private var condorGattWritePumpRequested = false
     private var condorGattWriteRetryScheduled = false
-    private val condorGattWriteRetryDelayMs = 75L
-    private val condorGattWriteMaxBusyRetries = 20
+    // A write that returns GATT BUSY is retried every 5 ms, up to 100
+    // times (about 0.5 s), so a BUSY no longer holds the queue for 75 ms.
+    private val condorGattWriteRetryDelayMs = 5L
+    private val condorGattWriteMaxBusyRetries = 100
 
-    // RX_FRAME writes use 100 ms pacing as a diagnostic experiment to
-    // reduce Android GATT write congestion. TX_ACK writes bypass this
-    // pacing because Condor requires prompt transport acknowledgements.
+    // No pacing between writes. The brush drops the link (0x13) when a
+    // CHANGE_IND_RESP comes too late; with 100 ms RX_FRAME pacing plus BUSY
+    // retries a response was held back for 230 ms on a Samsung tablet.
+    // Without pacing, full 120 s sessions ran on Samsung and Pixel with
+    // every change indication answered.
     private var condorGattWritePacingScheduled = false
-    private val condorGattWritePacingDelayMs = 100L
-    private val condorGattWritePriorityFrameDispatchDelayMs = 10L
+    private val condorGattWritePacingDelayMs = 0L
+    private val condorGattWritePriorityFrameDispatchDelayMs = 0L
     private var condorGattWriteBusyCount = 0
 
     // Short rolling history of the last GATT operations. This is diagnostic
