@@ -22,6 +22,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -41,6 +42,9 @@ class SonicareBleForegroundService : Service() {
         private const val TAG = "SonicareBleService"
         private const val CHANNEL_ID = "sonicare_ble_gateway"
         private const val NOTIFICATION_ID = 7401
+        // Keep the CPU awake only while GATT traffic is active. The timeout
+        // is refreshed by callbacks and is a safety net if disconnect is missed.
+        private const val GATT_WAKELOCK_TIMEOUT_MS = 5 * 60 * 1000L
 
         fun startIntent(context: android.content.Context): Intent =
             Intent(context, SonicareBleForegroundService::class.java)
@@ -61,6 +65,14 @@ class SonicareBleForegroundService : Service() {
     private var gattCallbackDelegate: BluetoothGattCallback? = null
     private var logListener: ((String) -> Unit)? = null
 
+    // A connectedDevice foreground service does not itself keep the CPU awake.
+    // Hold a short, renewable partial wake lock only while GATT traffic is active.
+    private var gattWakeLock: PowerManager.WakeLock? = null
+    private var lastWakeLockPowerState: String? = null
+    private val gattWakeLockReleaseRunnable = Runnable {
+        releaseGattWakeLock("inactivity timeout")
+    }
+
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(BluetoothManager::class.java)
@@ -73,6 +85,10 @@ class SonicareBleForegroundService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+        serviceLog(
+            "LIFECYCLE: onStartCommand() startId=$startId flags=$flags " +
+                "foregroundActive=$foregroundActive"
+        )
         try {
             val notification = buildNotification()
             val serviceType =
@@ -102,7 +118,15 @@ class SonicareBleForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onBind(intent: Intent?): IBinder {
+        serviceLog("LIFECYCLE: onBind()")
+        return binder
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        serviceLog("LIFECYCLE: onUnbind()")
+        return super.onUnbind(intent)
+    }
 
     fun isForegroundActive(): Boolean = foregroundActive
 
@@ -187,6 +211,61 @@ class SonicareBleForegroundService : Service() {
         }
     }
 
+    /** Refresh the bounded CPU wake lock while GATT callbacks are active. */
+    private fun refreshGattWakeLock(reason: String) {
+        try {
+            val lock = gattWakeLock ?: run {
+                val powerManager = getSystemService(PowerManager::class.java)
+                powerManager?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "$packageName:SonicareGatt"
+                )?.apply {
+                    setReferenceCounted(false)
+                }?.also { gattWakeLock = it }
+            }
+
+            if (lock == null) {
+                serviceLog("WAKELOCK: unavailable; reason=$reason")
+                return
+            }
+
+            val newlyAcquired = !lock.isHeld
+            if (newlyAcquired) lock.acquire()
+            bleCallbackHandler.removeCallbacks(gattWakeLockReleaseRunnable)
+            bleCallbackHandler.postDelayed(
+                gattWakeLockReleaseRunnable,
+                GATT_WAKELOCK_TIMEOUT_MS
+            )
+
+            val powerManager = getSystemService(PowerManager::class.java)
+            val powerState =
+                "interactive=${powerManager?.isInteractive}; " +
+                    "deviceIdle=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) powerManager?.isDeviceIdleMode else "n/a"}"
+            if (newlyAcquired) {
+                serviceLog("WAKELOCK: acquired; reason=$reason; $powerState")
+            } else if (lastWakeLockPowerState != powerState) {
+                serviceLog("WAKELOCK: power state changed; reason=$reason; $powerState")
+            }
+            lastWakeLockPowerState = powerState
+        } catch (e: Exception) {
+            serviceLog("WAKELOCK: acquire/refresh failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun releaseGattWakeLock(reason: String) {
+        bleCallbackHandler.removeCallbacks(gattWakeLockReleaseRunnable)
+        try {
+            val lock = gattWakeLock
+            if (lock?.isHeld == true) {
+                lock.release()
+                serviceLog("WAKELOCK: released; reason=$reason")
+            }
+            lastWakeLockPowerState = null
+        } catch (e: Exception) {
+            serviceLog("WAKELOCK: release failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     @Suppress("MissingPermission")
     fun connectGatt(device: BluetoothDevice): BluetoothGatt? {
         if (bluetoothGatt != null) {
@@ -201,10 +280,20 @@ class SonicareBleForegroundService : Service() {
                 newState: Int
             ) {
                 serviceLog("GATT callback in Service: state=$newState status=$status")
+                if (bluetoothGatt === gatt) {
+                    if (newState == BluetoothGatt.STATE_CONNECTED) {
+                        refreshGattWakeLock("GATT connected")
+                    } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
+                        releaseGattWakeLock("GATT disconnected")
+                    }
+                } else {
+                    serviceLog("WAKELOCK: ignored state callback from stale GATT object")
+                }
                 gattCallbackDelegate?.onConnectionStateChange(gatt, status, newState)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                refreshGattWakeLock("services discovered")
                 gattCallbackDelegate?.onServicesDiscovered(gatt, status)
             }
 
@@ -214,6 +303,7 @@ class SonicareBleForegroundService : Service() {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
+                refreshGattWakeLock("characteristic read callback")
                 gattCallbackDelegate?.onCharacteristicRead(gatt, characteristic, status)
             }
 
@@ -223,6 +313,7 @@ class SonicareBleForegroundService : Service() {
                 value: ByteArray,
                 status: Int
             ) {
+                refreshGattWakeLock("characteristic read callback")
                 gattCallbackDelegate?.onCharacteristicRead(gatt, characteristic, value, status)
             }
 
@@ -231,6 +322,7 @@ class SonicareBleForegroundService : Service() {
                 descriptor: BluetoothGattDescriptor,
                 status: Int
             ) {
+                refreshGattWakeLock("descriptor write callback")
                 gattCallbackDelegate?.onDescriptorWrite(gatt, descriptor, status)
             }
 
@@ -239,6 +331,7 @@ class SonicareBleForegroundService : Service() {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
+                refreshGattWakeLock("characteristic write callback")
                 gattCallbackDelegate?.onCharacteristicWrite(gatt, characteristic, status)
             }
 
@@ -247,6 +340,7 @@ class SonicareBleForegroundService : Service() {
                 gatt: BluetoothGatt,
                 characteristic: BluetoothGattCharacteristic
             ) {
+                refreshGattWakeLock("notification callback")
                 gattCallbackDelegate?.onCharacteristicChanged(gatt, characteristic)
             }
 
@@ -255,6 +349,7 @@ class SonicareBleForegroundService : Service() {
                 characteristic: BluetoothGattCharacteristic,
                 value: ByteArray
             ) {
+                refreshGattWakeLock("notification callback")
                 gattCallbackDelegate?.onCharacteristicChanged(gatt, characteristic, value)
             }
         }
@@ -282,6 +377,7 @@ class SonicareBleForegroundService : Service() {
 
     @Suppress("MissingPermission")
     fun disconnectGatt() {
+        releaseGattWakeLock("manual GATT disconnect requested")
         val gatt = bluetoothGatt ?: return
         serviceLog("GATT disconnect requested by client")
         try {
@@ -294,6 +390,7 @@ class SonicareBleForegroundService : Service() {
     @Suppress("MissingPermission")
     fun shutdownGateway() {
         serviceLog("Gateway shutdown requested")
+        releaseGattWakeLock("gateway shutdown")
         stopBleScan()
         val gatt = bluetoothGatt
         bluetoothGatt = null
@@ -315,6 +412,8 @@ class SonicareBleForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        serviceLog("LIFECYCLE: onTaskRemoved() -> shutdownGateway()")
+
         serviceLog("Task removed; stopping BLE gateway")
         shutdownGateway()
         super.onTaskRemoved(rootIntent)
@@ -370,6 +469,11 @@ class SonicareBleForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        serviceLog(
+            "LIFECYCLE: onDestroy(); foregroundActive=$foregroundActive; " +
+                "gattPresent=${bluetoothGatt != null}"
+        )
+        releaseGattWakeLock("service destroyed")
         serviceLog("Service destroyed")
         stopBleScan()
         val gatt = bluetoothGatt
