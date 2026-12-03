@@ -429,9 +429,10 @@ class MainActivity : AppCompatActivity() {
     private val condorGattWriteRetryDelayMs = 5L
     private val condorGattWriteMaxBusyRetries = 100
 
-    // All Condor GATT writes are serialized through one queue. The current
-    // dispatch delay is 0 ms; Android GATT_BUSY (201) is retried after 5 ms,
-    // up to 100 attempts. Urgent TX_ACK replies keep priority over RX_FRAME.
+    // All Condor GATT writes are serialized through one queue. Keep the
+    // dispatch delay at 0 ms: a late CHANGE_IND_RESP can make the brush drop
+    // the BLE link (HCI disconnect reason 0x13). Android GATT_BUSY (201) is
+    // retried after 5 ms, up to 100 attempts; urgent TX_ACK keeps priority.
     private var condorGattWritePacingScheduled = false
     private val condorGattWritePacingDelayMs = 0L
     private val condorGattWritePriorityFrameDispatchDelayMs = 0L
@@ -4819,7 +4820,6 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     override fun onPause() {
-        log("LIFECYCLE: MainActivity.onPause()")
         super.onPause()
         log(
             "ACTIVITY LIFECYCLE: onPause; " +
@@ -4829,7 +4829,6 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     override fun onStop() {
-        log("LIFECYCLE: MainActivity.onStop()")
         super.onStop()
         log(
             "ACTIVITY LIFECYCLE: onStop; " +
@@ -4839,7 +4838,6 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     override fun onDestroy() {
-        log("LIFECYCLE: MainActivity.onDestroy()")
         log("ACTIVITY LIFECYCLE: onDestroy")
         handler.removeCallbacks(uiLogFlushRunnable)
         pendingUiLogLines.clear()
