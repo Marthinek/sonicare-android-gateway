@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "SonicareBLE"
-        private const val APP_VERSION = "0.1.35-queuefix5"
+        private const val APP_VERSION = "0.1.36-screenoff-wakelock1"
 
         private const val PERMISSION_REQUEST_CODE = 1001
         private const val UI_LOG_FLUSH_INTERVAL_MS = 100L
@@ -429,9 +429,10 @@ class MainActivity : AppCompatActivity() {
     private val condorGattWriteRetryDelayMs = 5L
     private val condorGattWriteMaxBusyRetries = 100
 
-    // RX_FRAME writes use 100 ms pacing as a diagnostic experiment to
-    // reduce Android GATT write congestion. TX_ACK writes bypass this
-    // pacing because Condor requires prompt transport acknowledgements.
+    // All Condor GATT writes are serialized through one queue. Keep the
+    // dispatch delay at 0 ms: a late CHANGE_IND_RESP can make the brush drop
+    // the BLE link (HCI disconnect reason 0x13). Android GATT_BUSY (201) is
+    // retried after 5 ms, up to 100 attempts; urgent TX_ACK keeps priority.
     private var condorGattWritePacingScheduled = false
     private val condorGattWritePacingDelayMs = 0L
     private val condorGattWritePriorityFrameDispatchDelayMs = 0L
@@ -1429,6 +1430,8 @@ private var condorDiagLastTxNotificationAtMs = 0L
                 status: Int,
                 newState: Int
             ) {
+            log("GATT LIFECYCLE: onConnectionStateChange status=$status newState=$newState")
+
                 super.onConnectionStateChange(
                     gatt,
                     status,
@@ -3009,26 +3012,18 @@ private var condorDiagLastTxNotificationAtMs = 0L
                             )
 
                             /*
-                             * Do not immediately issue another BLE write after
-                             * WRITE_NO_RESPONSE returned 0. The invocation was
-                             * accepted, but the Pixel/Android ATT pipeline can
-                             * still need a short moment before the next write.
-                             *
-                             * RX_FRAME continuation is intentionally paced at 100 ms in
-                             * v0.1.30, while TX_ACK operations bypass that pacing.
+                             * WRITE_NO_RESPONSE returning 0 means this operation
+                             * was accepted by Android. Continue the serialized
+                             * queue using the configured 0 ms dispatch delay.
                              *
                              * A late onCharacteristicWrite() callback may still
                              * arrive. It must not consume the next queued operation.
                              */
                             /*
-                             * TX_ACK is time-critical. Do not put an ACK behind
-                             * the previous RX_FRAME pacing experiment.
-                             *
-                             * RX_FRAME writes remain deliberately paced to avoid
-                             * Android GATT_BUSY (201), while a queued TX_ACK is
-                             * dispatched as soon as the current write has been
-                             * accepted. This mirrors the upstream Condor rule
-                             * that every incoming TX packet must be ACKed promptly.
+                             * TX_ACK is time-critical. A queued ACK has priority
+                             * over continuing an RX_FRAME and is dispatched as
+                             * soon as the current write is accepted. This keeps
+                             * incoming Condor packets acknowledged promptly.
                              */
                             val nextOp = condorGattWriteQueue.peekFirst()
                             val urgentFrameReady =
@@ -3284,9 +3279,9 @@ private var condorDiagLastTxNotificationAtMs = 0L
         /*
          * A TX_ACK has priority over continuing an RX_FRAME.
          * If an ACK is queued, dispatch it immediately.
-         * Otherwise continue the active RX frame with the 100 ms diagnostic
-         * pacing. This keeps ACK latency low without reintroducing the
-         * Android GATT write congestion we are testing.
+         * Otherwise continue the active RX frame using the configured
+         * 0 ms dispatch delay. Keep this continuation serialized through
+         * the same GATT queue.
          */
         if (
             condorGattWriteQueue.peekFirst()?.kind ==
