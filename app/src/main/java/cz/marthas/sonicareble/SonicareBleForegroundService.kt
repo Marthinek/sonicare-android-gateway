@@ -23,6 +23,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -45,6 +46,8 @@ class SonicareBleForegroundService : Service() {
         // Keep the CPU awake only while GATT traffic is active. The timeout
         // is refreshed by callbacks and is a safety net if disconnect is missed.
         private const val GATT_WAKELOCK_TIMEOUT_MS = 5 * 60 * 1000L
+        // Avoid calling the system service for every high-frequency GATT notification.
+        private const val GATT_WAKELOCK_REFRESH_INTERVAL_MS = 5_000L
 
         fun startIntent(context: android.content.Context): Intent =
             Intent(context, SonicareBleForegroundService::class.java)
@@ -69,9 +72,7 @@ class SonicareBleForegroundService : Service() {
     // Hold a short, renewable partial wake lock only while GATT traffic is active.
     private var gattWakeLock: PowerManager.WakeLock? = null
     private var lastWakeLockPowerState: String? = null
-    private val gattWakeLockReleaseRunnable = Runnable {
-        releaseGattWakeLock("inactivity timeout")
-    }
+    private var lastWakeLockRefreshAtMs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -229,13 +230,19 @@ class SonicareBleForegroundService : Service() {
                 return
             }
 
+            val now = SystemClock.elapsedRealtime()
             val newlyAcquired = !lock.isHeld
-            if (newlyAcquired) lock.acquire()
-            bleCallbackHandler.removeCallbacks(gattWakeLockReleaseRunnable)
-            bleCallbackHandler.postDelayed(
-                gattWakeLockReleaseRunnable,
-                GATT_WAKELOCK_TIMEOUT_MS
-            )
+            val refreshDue =
+                newlyAcquired ||
+                    lastWakeLockRefreshAtMs == 0L ||
+                    now - lastWakeLockRefreshAtMs >= GATT_WAKELOCK_REFRESH_INTERVAL_MS
+
+            // PowerManager owns the timeout. Re-acquire only periodically rather
+            // than making a system-service call for every GATT notification.
+            if (refreshDue) {
+                lock.acquire(GATT_WAKELOCK_TIMEOUT_MS)
+                lastWakeLockRefreshAtMs = now
+            }
 
             val powerManager = getSystemService(PowerManager::class.java)
             val powerState =
@@ -243,6 +250,8 @@ class SonicareBleForegroundService : Service() {
                     "deviceIdle=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) powerManager?.isDeviceIdleMode else "n/a"}"
             if (newlyAcquired) {
                 serviceLog("WAKELOCK: acquired; reason=$reason; $powerState")
+            } else if (refreshDue) {
+                serviceLog("WAKELOCK: timeout refreshed; reason=$reason; $powerState")
             } else if (lastWakeLockPowerState != powerState) {
                 serviceLog("WAKELOCK: power state changed; reason=$reason; $powerState")
             }
@@ -253,13 +262,13 @@ class SonicareBleForegroundService : Service() {
     }
 
     private fun releaseGattWakeLock(reason: String) {
-        bleCallbackHandler.removeCallbacks(gattWakeLockReleaseRunnable)
         try {
             val lock = gattWakeLock
             if (lock?.isHeld == true) {
                 lock.release()
                 serviceLog("WAKELOCK: released; reason=$reason")
             }
+            lastWakeLockRefreshAtMs = 0L
             lastWakeLockPowerState = null
         } catch (e: Exception) {
             serviceLog("WAKELOCK: release failed: ${e.javaClass.simpleName}: ${e.message}")
