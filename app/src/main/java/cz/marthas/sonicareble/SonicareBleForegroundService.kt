@@ -84,6 +84,7 @@ class SonicareBleForegroundService : Service() {
     private var reconnectLockRefreshAtMs = 0L
     private val scanWakeLockTimeoutMs = 30_000L
     private val retryWakeLockTimeoutMs = 25_000L
+    private val connectWakeLockTimeoutMs = 60_000L
 
     override fun onCreate() {
         super.onCreate()
@@ -370,8 +371,10 @@ class SonicareBleForegroundService : Service() {
                 if (bluetoothGatt === gatt) {
                     if (newState == BluetoothGatt.STATE_CONNECTED) {
                         refreshGattWakeLock("GATT connected")
+                        releaseReconnectWakeLock("GATT connected; GATT wake lock is active")
                     } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
                         releaseGattWakeLock("GATT disconnected")
+                        releaseReconnectWakeLock("GATT disconnected")
                     }
                 } else {
                     serviceLog("WAKELOCK: ignored state callback from stale GATT object")
@@ -441,6 +444,7 @@ class SonicareBleForegroundService : Service() {
             }
         }
 
+        acquireReconnectWakeLock("GATT connection attempt", connectWakeLockTimeoutMs)
         return try {
             val gatt = device.connectGatt(
                 this,
@@ -457,6 +461,7 @@ class SonicareBleForegroundService : Service() {
             )
             gatt
         } catch (e: Exception) {
+            releaseReconnectWakeLock("GATT connection attempt failed")
             serviceLog("GATT connect exception: ${e.javaClass.simpleName}: ${e.message}")
             null
         }
