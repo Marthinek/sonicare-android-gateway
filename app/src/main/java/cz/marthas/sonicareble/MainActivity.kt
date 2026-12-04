@@ -1616,7 +1616,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
                         !manualDisconnectRequested &&
                         !(status == 257 && condorStage <= 3 && !condorEarlyConnectRetryUsed)
                     ) {
-                        handler.removeCallbacks(autoScanRestartRunnable)
+                        bleService?.cancelReconnect()
                         log("AUTO: GATT disconnected -> service scan again in ${autoScanRetryDelayMs} ms")
                         scheduleAutoReconnect(autoScanRetryDelayMs)
                     }
@@ -1641,7 +1641,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
                         log("Condor stage=$condorStage")
                         log("Waiting ${condorEarlyConnectRetryDelayMs} ms before retry")
 
-                        handler.postDelayed({
+                        bleService?.scheduleReconnect(condorEarlyConnectRetryDelayMs) {
                             if (
                                 retryDevice != null &&
                                 bluetoothGatt == null &&
@@ -1654,7 +1654,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
                             } else {
                                 log("CONDOR retry: skipped; GATT state changed")
                             }
-                        }, condorEarlyConnectRetryDelayMs)
+                        }
                     }
                 }
             }
