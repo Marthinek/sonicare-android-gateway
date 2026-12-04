@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "SonicareBLE"
-        private const val APP_VERSION = "0.1.37-reconnect-test"
+        private const val APP_VERSION = "0.1.38-discovery-test"
 
         private const val PERMISSION_REQUEST_CODE = 1001
         private const val UI_LOG_FLUSH_INTERVAL_MS = 100L
@@ -165,7 +165,7 @@ class MainActivity : AppCompatActivity() {
 
                     if (!isGattConnected && !gattConnectInProgress && !isScanning) {
                         log("AUTO: foreground service active and bound -> starting BLE scan")
-                        startScan()
+                        startScan(allowBondedFallback = false, scanMode = ScanSettings.SCAN_MODE_LOW_LATENCY)
                     }
                 }, 300L)
             }
@@ -291,7 +291,6 @@ class MainActivity : AppCompatActivity() {
     // Automatic foreground mode: keep looking for the Sonicare after launch
     // and reconnect after the toothbrush drops the idle BLE connection.
     private val autoConnectEnabled = true
-    private val autoScanRetryDelayMs = 10_000L
     private var manualDisconnectRequested = false
 
     /*
@@ -538,8 +537,11 @@ private var condorDiagLastTxNotificationAtMs = 0L
     // Human-readable record of every successful GetProps response.
     private val condorDiscoveredProps = mutableListOf<String>()
 
-    private val scanDurationMs = 5_000L
-    private val scanPauseDurationMs = 10_000L
+    // Longer active scan window; automatic retries back off when the brush is not advertising.
+    private val scanDurationMs = 10_000L
+    private val autoReconnectBaseDelayMs = 15_000L
+    private val autoReconnectMaxDelayMs = 120_000L
+    private var autoReconnectAttempt = 0
 
     private val timeFormat =
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -1177,7 +1179,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     @SuppressLint("MissingPermission")
-    private fun startScan() {
+    private fun startScan(
+        allowBondedFallback: Boolean = true,
+        scanMode: Int = ScanSettings.SCAN_MODE_LOW_POWER
+    ) {
         if (!bluetoothAdapter.isEnabled) {
             log("SCAN: Bluetooth is disabled")
             updateStatus("Bluetooth je vypnutý")
@@ -1190,10 +1195,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
         log("=== BLE SCAN START ===")
         updateStatus("Skenuji BLE...  [Scanner v$APP_VERSION]")
         val scanSettings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setScanMode(scanMode)
             .setReportDelay(0L)
             .build()
-        log("SCAN settings: LOW_POWER, reportDelay=0ms, duration=${scanDurationMs}ms; service-owned timer; preferred-device filter")
+        log("SCAN settings: mode=$scanMode, reportDelay=0ms, duration=${scanDurationMs}ms; service-owned timer; preferred-device filter; bondedFallback=$allowBondedFallback")
         val service = bleService
         if (service == null) {
             isScanning = false
@@ -1203,7 +1208,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         }
         isScanning = true
         if (!service.startBleScan(scanSettings, scanCallback, scanDurationMs) {
-                finishScanWindow()
+                finishScanWindow(allowBondedFallback)
             }) {
             isScanning = false
             log("SCAN: foreground service could not start BLE scan")
@@ -1211,11 +1216,15 @@ private var condorDiagLastTxNotificationAtMs = 0L
         }
     }
 
-    private fun finishScanWindow() {
+    private fun finishScanWindow(allowBondedFallback: Boolean) {
         if (!isScanning) return
         isScanning = false
         log("=== BLE SCAN WINDOW COMPLETE ===")
-        if (selectedDevice == null) selectBondedSonicareFallback()
+        if (selectedDevice == null && allowBondedFallback) {
+            selectBondedSonicareFallback()
+        } else if (selectedDevice == null) {
+            log("SCAN: no live Sonicare advertisement; skipping bonded-device fallback")
+        }
         if (selectedDevice != null) {
             updateStatus("Nalezeno zařízení: ${selectedDevice?.address}")
             if (autoConnectEnabled && bluetoothGatt == null && !gattConnectInProgress) {
@@ -1223,12 +1232,25 @@ private var condorDiagLastTxNotificationAtMs = 0L
                 connectSelectedDevice()
             }
         } else if (autoConnectEnabled) {
-            updateStatus("Sonicare nenalezena – další scan za ${scanPauseDurationMs} ms")
-            log("AUTO: no preferred Sonicare found -> service retry in ${scanPauseDurationMs} ms")
-            scheduleAutoReconnect(scanPauseDurationMs)
+            val retryDelayMs = nextAutoReconnectDelayMs()
+            updateStatus("Sonicare nenalezena – další scan za ${retryDelayMs / 1000}s")
+            log("AUTO: no live Sonicare advertisement -> retry scan in ${retryDelayMs} ms")
+            scheduleAutoReconnect(retryDelayMs)
         } else {
             updateStatus("Sonicare nenalezena")
         }
+    }
+
+    private fun nextAutoReconnectDelayMs(): Long {
+        val delayMs = when (autoReconnectAttempt) {
+            0 -> autoReconnectBaseDelayMs
+            1 -> autoReconnectBaseDelayMs * 2
+            2 -> autoReconnectBaseDelayMs * 4
+            else -> autoReconnectMaxDelayMs
+        }.coerceAtMost(autoReconnectMaxDelayMs)
+        autoReconnectAttempt = (autoReconnectAttempt + 1).coerceAtMost(3)
+        log("AUTO: reconnect backoff attempt=$autoReconnectAttempt nextDelay=${delayMs}ms")
+        return delayMs
     }
 
     private fun scheduleAutoReconnect(delayMs: Long) {
@@ -1241,8 +1263,8 @@ private var condorDiagLastTxNotificationAtMs = 0L
             if (autoConnectEnabled && !manualDisconnectRequested && !isGattConnected &&
                 !gattConnectInProgress && !isScanning
             ) {
-                log("AUTO: service timer -> restarting BLE scan")
-                startScan()
+                log("AUTO: service timer -> restarting active BLE scan (no bonded fallback)")
+                startScan(allowBondedFallback = false, scanMode = ScanSettings.SCAN_MODE_LOW_LATENCY)
             } else {
                 log("AUTO: service timer fired but reconnect conditions are not met")
             }
@@ -1481,6 +1503,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
                     gattConnectInProgress = false
                     isGattConnected = true
+                    autoReconnectAttempt = 0
                     log(
                         "GATT CONNECTED id=${System.identityHashCode(gatt)}"
                     )
@@ -1612,8 +1635,9 @@ private var condorDiagLastTxNotificationAtMs = 0L
                         !(status == 257 && condorStage <= 3 && !condorEarlyConnectRetryUsed)
                     ) {
                         bleService?.cancelReconnect()
-                        log("AUTO: GATT disconnected -> service scan again in ${autoScanRetryDelayMs} ms")
-                        scheduleAutoReconnect(autoScanRetryDelayMs)
+                        val retryDelayMs = nextAutoReconnectDelayMs()
+                        log("AUTO: GATT disconnected -> service scan again in ${retryDelayMs} ms")
+                        scheduleAutoReconnect(retryDelayMs)
                     }
 
                     // The first connection can occasionally die with GATT_ERROR
