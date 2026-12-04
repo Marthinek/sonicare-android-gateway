@@ -74,6 +74,17 @@ class SonicareBleForegroundService : Service() {
     private var lastWakeLockPowerState: String? = null
     private var lastWakeLockRefreshAtMs = 0L
 
+    // Reconnect scanning and retry timing belong to the service, not Activity timers.
+    // Each partial wake lock is bounded and released when its operation ends.
+    private var reconnectWakeLock: PowerManager.WakeLock? = null
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+    private var scanTimeoutRunnable: Runnable? = null
+    private var reconnectRunnable: Runnable? = null
+    private var scanFinishedCallback: (() -> Unit)? = null
+    private var reconnectLockRefreshAtMs = 0L
+    private val scanWakeLockTimeoutMs = 30_000L
+    private val retryWakeLockTimeoutMs = 25_000L
+
     override fun onCreate() {
         super.onCreate()
         val manager = getSystemService(BluetoothManager::class.java)
@@ -153,40 +164,44 @@ class SonicareBleForegroundService : Service() {
     }
 
     @Suppress("MissingPermission")
-    fun startBleScan(
-        settings: ScanSettings,
-        delegate: ScanCallback
-    ): Boolean {
+    fun startBleScan(settings: ScanSettings, delegate: ScanCallback, durationMs: Long, onFinished: () -> Unit): Boolean {
         val scanner = bluetoothLeScanner ?: run {
             serviceLog("SCAN failed: BluetoothLeScanner is unavailable")
             return false
         }
-
+        cancelReconnect()
         stopBleScan()
+        acquireReconnectWakeLock("BLE scan started", scanWakeLockTimeoutMs)
         val proxy = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
+                refreshReconnectWakeLock("BLE scan result", scanWakeLockTimeoutMs)
                 delegate.onScanResult(callbackType, result)
             }
-
             override fun onBatchScanResults(results: MutableList<ScanResult>) {
+                refreshReconnectWakeLock("BLE batch scan results", scanWakeLockTimeoutMs)
                 delegate.onBatchScanResults(results)
             }
-
             override fun onScanFailed(errorCode: Int) {
                 serviceLog("BLE scan callback failed: errorCode=$errorCode")
                 delegate.onScanFailed(errorCode)
+                finishManagedScan("scan failed")
             }
         }
-
         return try {
             activeScanCallback = delegate
             scanCallbackProxy = proxy
+            scanFinishedCallback = onFinished
             scanner.startScan(null, settings, proxy)
-            serviceLog("BLE scan started by foreground service")
+            serviceLog("BLE scan started by foreground service; duration=${durationMs}ms")
+            val timeout = Runnable { finishManagedScan("scan window elapsed") }
+            scanTimeoutRunnable = timeout
+            reconnectHandler.postDelayed(timeout, durationMs)
             true
         } catch (e: Exception) {
             activeScanCallback = null
             scanCallbackProxy = null
+            scanFinishedCallback = null
+            releaseReconnectWakeLock("BLE scan start failed")
             serviceLog("BLE scan start failed: ${e.javaClass.simpleName}: ${e.message}")
             false
         }
@@ -197,21 +212,84 @@ class SonicareBleForegroundService : Service() {
         val activeDelegate = activeScanCallback
         if (activeDelegate == null) return
         if (delegate != null && delegate !== activeDelegate) return
-
+        scanTimeoutRunnable?.let { reconnectHandler.removeCallbacks(it) }
+        scanTimeoutRunnable = null
         try {
-            val proxy = scanCallbackProxy
-            if (proxy != null) {
-                bluetoothLeScanner?.stopScan(proxy)
-            }
+            scanCallbackProxy?.let { bluetoothLeScanner?.stopScan(it) }
             serviceLog("BLE scan stopped by foreground service")
         } catch (e: Exception) {
             serviceLog("BLE scan stop failed: ${e.javaClass.simpleName}: ${e.message}")
         } finally {
             activeScanCallback = null
             scanCallbackProxy = null
+            scanFinishedCallback = null
+            releaseReconnectWakeLock("BLE scan stopped")
         }
     }
 
+    private fun finishManagedScan(reason: String) {
+        val callback = scanFinishedCallback
+        if (activeScanCallback == null && callback == null) return
+        serviceLog("SCAN window finished: $reason")
+        stopBleScan()
+        callback?.invoke()
+    }
+
+    fun scheduleReconnect(delayMs: Long, action: () -> Unit) {
+        cancelReconnect()
+        val boundedDelay = delayMs.coerceIn(0L, 60_000L)
+        acquireReconnectWakeLock("reconnect scheduled in ${boundedDelay}ms", boundedDelay + retryWakeLockTimeoutMs)
+        val task = Runnable {
+            reconnectRunnable = null
+            releaseReconnectWakeLock("reconnect timer fired")
+            serviceLog("AUTO: service-owned reconnect timer fired")
+            action()
+        }
+        reconnectRunnable = task
+        serviceLog("AUTO: reconnect scheduled by service in ${boundedDelay}ms")
+        reconnectHandler.postDelayed(task, boundedDelay)
+    }
+
+    fun cancelReconnect() {
+        reconnectRunnable?.let { reconnectHandler.removeCallbacks(it) }
+        reconnectRunnable = null
+        releaseReconnectWakeLock("reconnect cancelled")
+    }
+
+    private fun acquireReconnectWakeLock(reason: String, timeoutMs: Long) {
+        try {
+            val lock = reconnectWakeLock ?: getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$packageName:SonicareReconnect")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { reconnectWakeLock = it }
+            if (lock == null) {
+                serviceLog("RECONNECT WAKELOCK: unavailable; reason=$reason")
+                return
+            }
+            lock.acquire(timeoutMs.coerceAtLeast(1_000L))
+            reconnectLockRefreshAtMs = SystemClock.elapsedRealtime()
+            serviceLog("RECONNECT WAKELOCK: acquired; timeout=${timeoutMs}ms; reason=$reason")
+        } catch (e: Exception) {
+            serviceLog("RECONNECT WAKELOCK: acquire failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun refreshReconnectWakeLock(reason: String, timeoutMs: Long) {
+        val now = SystemClock.elapsedRealtime()
+        if (reconnectWakeLock?.isHeld != true || now - reconnectLockRefreshAtMs >= 5_000L) {
+            acquireReconnectWakeLock(reason, timeoutMs)
+        }
+    }
+
+    private fun releaseReconnectWakeLock(reason: String) {
+        try {
+            reconnectWakeLock?.let { if (it.isHeld) it.release() }
+            reconnectLockRefreshAtMs = 0L
+            serviceLog("RECONNECT WAKELOCK: released; reason=$reason")
+        } catch (e: Exception) {
+            serviceLog("RECONNECT WAKELOCK: release failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
     /** Refresh the bounded CPU wake lock while GATT callbacks are active. */
     private fun refreshGattWakeLock(reason: String) {
         try {
@@ -399,6 +477,7 @@ class SonicareBleForegroundService : Service() {
     @Suppress("MissingPermission")
     fun shutdownGateway() {
         serviceLog("Gateway shutdown requested")
+        cancelReconnect()
         releaseGattWakeLock("gateway shutdown")
         stopBleScan()
         val gatt = bluetoothGatt
@@ -482,6 +561,8 @@ class SonicareBleForegroundService : Service() {
             "LIFECYCLE: onDestroy(); foregroundActive=$foregroundActive; " +
                 "gattPresent=${bluetoothGatt != null}"
         )
+        cancelReconnect()
+        releaseReconnectWakeLock("service destroyed")
         releaseGattWakeLock("service destroyed")
         serviceLog("Service destroyed")
         stopBleScan()
