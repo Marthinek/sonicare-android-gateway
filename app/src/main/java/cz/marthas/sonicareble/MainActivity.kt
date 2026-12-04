@@ -1188,6 +1188,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
             updateStatus("Bluetooth je vypnutý")
             return
         }
+        if (allowBondedFallback) {
+            // A user-initiated scan starts a fresh retry window.
+            autoReconnectAttempt = 0
+        }
         selectedDevice = null
         stopScan()
         bleService?.cancelReconnect()
