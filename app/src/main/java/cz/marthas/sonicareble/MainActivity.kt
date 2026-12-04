@@ -293,12 +293,6 @@ class MainActivity : AppCompatActivity() {
     private val autoConnectEnabled = true
     private val autoScanRetryDelayMs = 10_000L
     private var manualDisconnectRequested = false
-    private val autoScanRestartRunnable = Runnable {
-        if (autoConnectEnabled && !isGattConnected && !gattConnectInProgress && !isScanning) {
-            log("AUTO: restarting BLE scan")
-            startScan()
-        }
-    }
 
     /*
      * Condor V4 handshake state.
@@ -4853,7 +4847,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         handler.removeCallbacks(condorIdleWatchdogRunnable)
         handler.removeCallbacks(condorIdleKeepAliveRunnable)
         condorIdleKeepAlivePending = false
-        handler.removeCallbacks(autoScanRestartRunnable)
+        bleService?.cancelReconnect()
 
         stopScan()
 
