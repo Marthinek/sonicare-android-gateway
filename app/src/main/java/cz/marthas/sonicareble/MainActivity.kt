@@ -602,11 +602,18 @@ private var condorDiagLastTxNotificationAtMs = 0L
                 )
             }
 
-            if (containsCondor ||
+            val preferredAddress = preferredDeviceAddress
+            val isSonicareCandidate = containsCondor ||
                 name?.contains("Sonicare", ignoreCase = true) == true
+            if (isSonicareCandidate &&
+                (preferredAddress == null || device.address.equals(preferredAddress, ignoreCase = true))
             ) {
                 if (selectedDevice == null) {
                     selectedDevice = device
+                    if (preferredAddress == null) {
+                        preferredDeviceAddress = device.address
+                        log("DEVICE: remembered first selected Sonicare address=${device.address}")
+                    }
 
                     log(
                         "SCAN: selected ${device.address} " +
@@ -1272,19 +1279,23 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
         log("SCAN fallback: checking ${bondedDevices.size} bonded device(s)")
 
-        val candidate = bondedDevices.firstOrNull { device ->
-            val name = try {
-                device.name
-            } catch (_: SecurityException) {
-                null
+        val preferredAddress = preferredDeviceAddress
+        val candidate = if (preferredAddress != null) {
+            bondedDevices.firstOrNull { it.address.equals(preferredAddress, ignoreCase = true) }
+        } else {
+            bondedDevices.firstOrNull { device ->
+                val name = try { device.name } catch (_: SecurityException) { null }
+                name?.contains("Sonicare", ignoreCase = true) == true ||
+                    name?.contains("Philips", ignoreCase = true) == true
             }
-
-            name?.contains("Sonicare", ignoreCase = true) == true ||
-                name?.contains("Philips", ignoreCase = true) == true
+        }
+        if (preferredAddress != null && candidate == null) {
+            log("SCAN fallback: remembered Sonicare $preferredAddress is not bonded; refusing to select another Philips device")
         }
 
         if (candidate != null) {
             selectedDevice = candidate
+            preferredDeviceAddress = candidate.address
 
             val name = try {
                 candidate.name
