@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 9
-        versionName = "0.1.36-screenoff-wakelock1"
+        versionName = "0.1.36"
     }
 
     compileOptions {
