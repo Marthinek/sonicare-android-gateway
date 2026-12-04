@@ -11,8 +11,8 @@ android {
         applicationId = "cz.marthas.sonicareble"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.1.36"
+        versionCode = 12
+        versionName = "0.1.39-idle-keepalive-test"
     }
 
     compileOptions {
