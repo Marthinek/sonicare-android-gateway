@@ -490,6 +490,7 @@ class SonicareBleForegroundService : Service() {
     fun shutdownGateway() {
         serviceLog("Gateway shutdown requested")
         cancelReconnect()
+        releaseReconnectWakeLock("gateway shutdown")
         releaseGattWakeLock("gateway shutdown")
         stopBleScan()
         val gatt = bluetoothGatt
