@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "SonicareBLE"
-        private const val APP_VERSION = "0.1.36-screenoff-wakelock1"
+        private const val APP_VERSION = "0.1.37-reconnect-service"
 
         private const val PERMISSION_REQUEST_CODE = 1001
         private const val UI_LOG_FLUSH_INTERVAL_MS = 100L
@@ -279,6 +279,11 @@ class MainActivity : AppCompatActivity() {
     private var logFileWriter: BufferedWriter? = null
     private var logFileDisplayName: String = ""
     private var logFileUri: android.net.Uri? = null
+
+    private val devicePrefs by lazy { getSharedPreferences("sonicare_device", Context.MODE_PRIVATE) }
+    private var preferredDeviceAddress: String?
+        get() = devicePrefs.getString("preferred_device_address", null)
+        set(value) { devicePrefs.edit().putString("preferred_device_address", value).apply() }
 
     private var selectedDevice: BluetoothDevice? = null
     private var isScanning = false
