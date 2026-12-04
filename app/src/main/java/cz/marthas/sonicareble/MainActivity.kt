@@ -654,8 +654,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         }
 
         override fun onScanFailed(errorCode: Int) {
-            log("SCAN FAILED: errorCode=$errorCode")
-            stopScan()
+            log("SCAN FAILED: errorCode=$errorCode; foreground service will close the scan window")
         }
     }
 
@@ -1354,6 +1353,8 @@ private var condorDiagLastTxNotificationAtMs = 0L
             updateStatus("Nejdříve spusť Scan")
             return
         }
+
+        preferredDeviceAddress = device.address
 
         if (gattConnectInProgress) {
             log("CONNECT: connection already in progress - ignoring second request")
