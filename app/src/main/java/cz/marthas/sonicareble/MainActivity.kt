@@ -1417,7 +1417,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
         log("GATT: disconnect requested")
         manualDisconnectRequested = true
-        handler.removeCallbacks(autoScanRestartRunnable)
+        bleService?.cancelReconnect()
 
         gattConnectInProgress = false
 
@@ -1617,8 +1617,8 @@ private var condorDiagLastTxNotificationAtMs = 0L
                         !(status == 257 && condorStage <= 3 && !condorEarlyConnectRetryUsed)
                     ) {
                         handler.removeCallbacks(autoScanRestartRunnable)
-                        log("AUTO: GATT disconnected -> scan again in ${autoScanRetryDelayMs} ms")
-                        handler.postDelayed(autoScanRestartRunnable, autoScanRetryDelayMs)
+                        log("AUTO: GATT disconnected -> service scan again in ${autoScanRetryDelayMs} ms")
+                        scheduleAutoReconnect(autoScanRetryDelayMs)
                     }
 
                     // The first connection can occasionally die with GATT_ERROR
