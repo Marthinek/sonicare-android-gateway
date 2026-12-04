@@ -238,7 +238,7 @@ class SonicareBleForegroundService : Service() {
 
     fun scheduleReconnect(delayMs: Long, action: () -> Unit) {
         cancelReconnect()
-        val boundedDelay = delayMs.coerceIn(0L, 60_000L)
+        val boundedDelay = delayMs.coerceIn(0L, 120_000L)
         // Do not keep the CPU awake for the entire backoff interval. The
         // handler may run later if Android enters Doze; the wake lock is only
         // a short bounded grace period around the scheduled retry.
@@ -250,7 +250,7 @@ class SonicareBleForegroundService : Service() {
             action()
         }
         reconnectRunnable = task
-        serviceLog("AUTO: reconnect scheduled by service in ${boundedDelay}ms")
+        serviceLog("AUTO: reconnect scheduled by service in ${boundedDelay}ms (requested=${delayMs}ms; max=120000ms)")
         reconnectHandler.postDelayed(task, boundedDelay)
     }
 
