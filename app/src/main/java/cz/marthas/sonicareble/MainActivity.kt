@@ -1178,33 +1178,22 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
     @SuppressLint("MissingPermission")
     private fun startScan() {
-
         if (!bluetoothAdapter.isEnabled) {
             log("SCAN: Bluetooth is disabled")
             updateStatus("Bluetooth je vypnutý")
             return
         }
-
         selectedDevice = null
-
         stopScan()
-
+        bleService?.cancelReconnect()
         log("")
         log("=== BLE SCAN START ===")
-
         updateStatus("Skenuji BLE...  [Scanner v$APP_VERSION]")
-
         val scanSettings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
             .setReportDelay(0L)
             .build()
-
-        log(
-                "SCAN settings: LOW_POWER, reportDelay=0ms, " +
-                    "duration=${scanDurationMs}ms; pause=${scanPauseDurationMs}ms; " +
-                    "bonded fallback enabled"
-            )
-
+        log("SCAN settings: LOW_POWER, reportDelay=0ms, duration=${scanDurationMs}ms; service-owned timer; preferred-device filter")
         val service = bleService
         if (service == null) {
             isScanning = false
@@ -1212,51 +1201,52 @@ private var condorDiagLastTxNotificationAtMs = 0L
             updateStatus("BLE služba není připojena")
             return
         }
-
-        if (!service.startBleScan(scanSettings, scanCallback)) {
+        isScanning = true
+        if (!service.startBleScan(scanSettings, scanCallback, scanDurationMs) {
+                finishScanWindow()
+            }) {
             isScanning = false
             log("SCAN: foreground service could not start BLE scan")
             updateStatus("Nepodařilo se spustit BLE skenování")
+        }
+    }
+
+    private fun finishScanWindow() {
+        if (!isScanning) return
+        isScanning = false
+        log("=== BLE SCAN WINDOW COMPLETE ===")
+        if (selectedDevice == null) selectBondedSonicareFallback()
+        if (selectedDevice != null) {
+            updateStatus("Nalezeno zařízení: ${selectedDevice?.address}")
+            if (autoConnectEnabled && bluetoothGatt == null && !gattConnectInProgress) {
+                log("AUTO: scan finished with preferred device -> starting GATT connect")
+                connectSelectedDevice()
+            }
+        } else if (autoConnectEnabled) {
+            updateStatus("Sonicare nenalezena – další scan za ${scanPauseDurationMs} ms")
+            log("AUTO: no preferred Sonicare found -> service retry in ${scanPauseDurationMs} ms")
+            scheduleAutoReconnect(scanPauseDurationMs)
+        } else {
+            updateStatus("Sonicare nenalezena")
+        }
+    }
+
+    private fun scheduleAutoReconnect(delayMs: Long) {
+        val service = bleService
+        if (service == null) {
+            log("AUTO: cannot schedule reconnect; foreground service is not bound")
             return
         }
-
-        isScanning = true
-
-        handler.postDelayed({
-            if (!isScanning) {
-                return@postDelayed
-            }
-
-            stopScan()
-
-            // A bonded Sonicare may currently be connected by another Philips
-            // app/service and therefore may not be advertising at all. In that
-            // case the normal BLE scanner cannot report it. Use the bonded LE
-            // device list only as a fallback when the scan found nothing.
-            if (selectedDevice == null) {
-                selectBondedSonicareFallback()
-            }
-
-            if (selectedDevice != null) {
-                updateStatus(
-                    "Nalezeno zařízení: ${selectedDevice?.address}"
-                )
-
-                if (autoConnectEnabled &&
-                    bluetoothGatt == null &&
-                    !gattConnectInProgress
-                ) {
-                    log("AUTO: scan finished with device -> starting GATT connect")
-                    connectSelectedDevice()
-                }
-            } else if (autoConnectEnabled) {
-                updateStatus("Sonicare nenalezena – další scan za ${scanPauseDurationMs} ms")
-                log("AUTO: no Sonicare found -> waiting ${scanPauseDurationMs} ms before next scan")
-                handler.postDelayed(autoScanRestartRunnable, scanPauseDurationMs)
+        service.scheduleReconnect(delayMs) {
+            if (autoConnectEnabled && !manualDisconnectRequested && !isGattConnected &&
+                !gattConnectInProgress && !isScanning
+            ) {
+                log("AUTO: service timer -> restarting BLE scan")
+                startScan()
             } else {
-                updateStatus("Sonicare nenalezena")
+                log("AUTO: service timer fired but reconnect conditions are not met")
             }
-        }, scanDurationMs)
+        }
     }
 
     @SuppressLint("MissingPermission")
