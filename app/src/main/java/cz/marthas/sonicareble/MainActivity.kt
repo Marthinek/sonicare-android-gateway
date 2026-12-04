@@ -4185,15 +4185,11 @@ private var condorDiagLastTxNotificationAtMs = 0L
             log("CONDOR: live subscriptions were established before discovery")
             updateStatus("Condor discovery dokončena; live subscriptions aktivní")
 
-            // v0.1.31 diagnostic run: deliberately do NOT start the
-            // artificial 5-second GetProps keep-alive. The previous runs
-            // proved that the keep-alive did not prevent the BLE ACL
-            // disconnect, and it also introduced extra traffic that was not
-            // present in the upstream Home Assistant implementation.
-            log("")
-            log("=== CONDOR IDLE KEEP-ALIVE DISABLED (v0.1.31) ===")
-            log("No artificial GetProps 1 / Battery probes will be sent")
-            log("Reason: compare a clean upstream-like idle connection")
+            // Controlled diagnostic: send a normal Condor GetProps request
+            // every 5 seconds while idle. This is intentionally more active
+            // than upstream and tests whether valid protocol traffic prevents
+            // the observed ~60-second idle disconnect.
+            startCondorIdleKeepAliveDiagnostic()
         } else {
             log("CONDOR: GATT disappeared after discovery")
             updateStatus("Condor discovery dokončena")
@@ -4202,21 +4198,16 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
     @SuppressLint("MissingPermission")
     private fun startCondorIdleKeepAliveDiagnostic() {
-        // Disabled in v0.1.31. Kept as a diagnostic helper so the old code
-        // remains easy to restore for a controlled comparison if needed.
-        log("CONDOR IDLE KEEP-ALIVE: DISABLED in v$APP_VERSION")
         handler.removeCallbacks(condorIdleKeepAliveRunnable)
         condorIdleKeepAlivePending = false
-        return
         condorIdleKeepAliveCount = 0
         condorIdleKeepAliveLastResponseAtMs = 0L
 
         log("")
-        log("=== CONDOR IDLE KEEP-ALIVE DIAGNOSTIC v2 / APP v$APP_VERSION ===")
+        log("=== CONDOR IDLE KEEP-ALIVE ENABLED / APP v$APP_VERSION ===")
         log("Interval: ${condorIdleKeepAliveIntervalMs / 1000} seconds")
         log("Method: normal GetProps 1 / Battery")
-        log("Purpose: determine whether 257 occurs after a quiet interval")
-        log("IMPORTANT: this is intentionally more aggressive than v0.1.25")
+        log("Purpose: controlled diagnostic for the observed ~60s idle disconnect")
 
         handler.postDelayed(
             condorIdleKeepAliveRunnable,
