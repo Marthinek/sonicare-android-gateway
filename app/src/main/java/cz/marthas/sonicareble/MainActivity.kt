@@ -165,7 +165,7 @@ class MainActivity : AppCompatActivity() {
 
                     if (!isGattConnected && !gattConnectInProgress && !isScanning) {
                         log("AUTO: foreground service active and bound -> starting BLE scan")
-                        startScan(allowBondedFallback = false, scanMode = ScanSettings.SCAN_MODE_LOW_LATENCY)
+                        startScan()
                     }
                 }, 300L)
             }
@@ -1179,18 +1179,11 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     @SuppressLint("MissingPermission")
-    private fun startScan(
-        allowBondedFallback: Boolean = true,
-        scanMode: Int = ScanSettings.SCAN_MODE_LOW_POWER
-    ) {
+    private fun startScan() {
         if (!bluetoothAdapter.isEnabled) {
             log("SCAN: Bluetooth is disabled")
             updateStatus("Bluetooth je vypnutý")
             return
-        }
-        if (allowBondedFallback) {
-            // A user-initiated scan starts a fresh retry window.
-            autoReconnectAttempt = 0
         }
         selectedDevice = null
         stopScan()
@@ -1199,10 +1192,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
         log("=== BLE SCAN START ===")
         updateStatus("Skenuji BLE...  [Scanner v$APP_VERSION]")
         val scanSettings = ScanSettings.Builder()
-            .setScanMode(scanMode)
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setReportDelay(0L)
             .build()
-        log("SCAN settings: mode=$scanMode, reportDelay=0ms, duration=${scanDurationMs}ms; service-owned timer; preferred-device filter; bondedFallback=$allowBondedFallback")
+        log("SCAN settings: LOW_LATENCY, reportDelay=0ms, duration=${scanDurationMs}ms; service-owned timer; live-advertisement-only")
         val service = bleService
         if (service == null) {
             isScanning = false
@@ -1212,7 +1205,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         }
         isScanning = true
         if (!service.startBleScan(scanSettings, scanCallback, scanDurationMs) {
-                finishScanWindow(allowBondedFallback)
+                finishScanWindow()
             }) {
             isScanning = false
             log("SCAN: foreground service could not start BLE scan")
@@ -1220,14 +1213,12 @@ private var condorDiagLastTxNotificationAtMs = 0L
         }
     }
 
-    private fun finishScanWindow(allowBondedFallback: Boolean) {
+    private fun finishScanWindow() {
         if (!isScanning) return
         isScanning = false
         log("=== BLE SCAN WINDOW COMPLETE ===")
-        if (selectedDevice == null && allowBondedFallback) {
-            selectBondedSonicareFallback()
-        } else if (selectedDevice == null) {
-            log("SCAN: no live Sonicare advertisement; skipping bonded-device fallback")
+        if (selectedDevice == null) {
+            log("SCAN: no live Sonicare advertisement; skipping GATT connect")
         }
         if (selectedDevice != null) {
             updateStatus("Nalezeno zařízení: ${selectedDevice?.address}")
@@ -1267,76 +1258,11 @@ private var condorDiagLastTxNotificationAtMs = 0L
             if (autoConnectEnabled && !manualDisconnectRequested && !isGattConnected &&
                 !gattConnectInProgress && !isScanning
             ) {
-                log("AUTO: service timer -> restarting active BLE scan (no bonded fallback)")
-                startScan(allowBondedFallback = false, scanMode = ScanSettings.SCAN_MODE_LOW_LATENCY)
+                log("AUTO: service timer -> restarting active BLE scan")
+                startScan()
             } else {
                 log("AUTO: service timer fired but reconnect conditions are not met")
             }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun selectBondedSonicareFallback() {
-        if (selectedDevice != null) {
-            return
-        }
-
-        val bondedDevices = try {
-            bluetoothAdapter.bondedDevices
-        } catch (e: SecurityException) {
-            log("SCAN fallback: BLUETOOTH_CONNECT permission denied")
-            return
-        } catch (e: Exception) {
-            log("SCAN fallback: cannot read bonded devices: ${e.message}")
-            return
-        }
-
-        if (bondedDevices.isEmpty()) {
-            log("SCAN fallback: no bonded Bluetooth devices")
-            return
-        }
-
-        log("SCAN fallback: checking ${bondedDevices.size} bonded device(s)")
-
-        val preferredAddress = preferredDeviceAddress
-        val candidate = if (preferredAddress != null) {
-            bondedDevices.firstOrNull { it.address.equals(preferredAddress, ignoreCase = true) }
-        } else {
-            bondedDevices.firstOrNull { device ->
-                val name = try { device.name } catch (_: SecurityException) { null }
-                name?.contains("Sonicare", ignoreCase = true) == true ||
-                    name?.contains("Philips", ignoreCase = true) == true
-            }
-        }
-        if (preferredAddress != null && candidate == null) {
-            log("SCAN fallback: remembered Sonicare $preferredAddress is not bonded; refusing to select another Philips device")
-        }
-
-        if (candidate != null) {
-            selectedDevice = candidate
-            preferredDeviceAddress = candidate.address
-
-            val name = try {
-                candidate.name
-            } catch (_: SecurityException) {
-                null
-            }
-
-            log(
-                "SCAN fallback: bonded Sonicare selected -> " +
-                    "${candidate.address} name=${name ?: "<null>"}"
-            )
-            log(
-                "SCAN fallback: device may currently be connected by " +
-                    "another Philips service and therefore not advertising"
-            )
-
-            updateStatus(
-                "Nalezena spárovaná Sonicare: " +
-                    "${name ?: "Philips Sonicare"} (${candidate.address})"
-            )
-        } else {
-            log("SCAN fallback: no bonded Sonicare/Philips device found")
         }
     }
 
