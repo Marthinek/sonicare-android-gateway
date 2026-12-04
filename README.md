@@ -2,82 +2,88 @@
 
 Android gateway for **Philips Sonicare HX7410/02** toothbrushes using Bluetooth Low Energy (BLE).
 
-The application connects to the toothbrush directly from an Android phone, reads the Condor V4 BLE data, and publishes the telemetry to an MQTT broker. Home Assistant can then consume the data through MQTT Discovery.
+The application connects to the toothbrush directly from an Android phone, reads the Condor V4 BLE data, and publishes telemetry to an MQTT broker. Home Assistant can consume the data through the community `philips_sonicare_ble` integration.
 
 ## Why this project?
 
 This is useful when the Home Assistant host or its Bluetooth adapter is outside the toothbrush's BLE range.
 
-Instead of requiring the HA server to be physically close to the toothbrush:
-
 **Sonicare HX7410 → BLE → Android phone → Wi-Fi/MQTT → Home Assistant**
 
 The phone acts as a mobile BLE-to-MQTT gateway.
 
-## Current release
+## Current version
 
-**v0.1.34**
+**v0.1.36** (release candidate)
+
+This version includes:
 
 - Automatic BLE scanning and reconnect
 - Condor V4 handshake and live subscriptions
 - Battery, routine, brush-head and handle telemetry
 - MQTT connection using HiveMQ MQTT Client
-- Home Assistant MQTT Discovery
-- Retained Home Assistant sensor configuration
-- No manual Scan/Connect buttons required
-- Automatic reconnect/search remains active
+- MQTT gateway contract for the Home Assistant integration
+- Optional legacy Home Assistant MQTT Discovery
+- Retained state and Home Assistant sensor configuration
+- Foreground service for an ongoing BLE connection
+- Bounded partial wake lock to keep an active GATT session working with the screen off
+- Automatic reconnect/search; no manual Scan/Connect buttons required
 
-## Home Assistant
+## Home Assistant integration
 
-The application publishes Home Assistant MQTT Discovery configuration for the device:
+This gateway is designed to work with the community **Philips Sonicare BLE Home Assistant integration**:
 
-**Philips Sonicare HX7410**
+https://github.com/mtheli/philips_sonicare_ble
 
-The MQTT Discovery device information identifies:
+The Android gateway owns the BLE connection and Condor session. It publishes the brush state and change indications over MQTT; the Home Assistant integration consumes those topics and creates the entities.
 
-- Manufacturer: Philips
-- Model: HX7410/02
-- Device identifier: sonicare_hx7410
+### MQTT gateway topics
 
-The current implementation creates MQTT sensors for data such as:
+For each bonded brush, the gateway publishes under:
 
-- Battery percentage
-- Battery voltage
-- Routine/session information
-- Routine duration
-- Routine length
-- Routine intensity
-- Brush-head usage
-- Brush-head limit
-- Brush-head usage percentage
-- Handle state
-- Physical modes
-- Handle time
+`sonicare_gateway/<id>/`
 
-The normal telemetry topics remain under:
+The `<id>` is the bonded Bluetooth address in lowercase without colons. The gateway uses the stable address of the bonded device rather than the rotating address seen in BLE advertisements.
 
-`sonicare/hx7410/`
+The main topics are:
 
-including:
+- `status` — gateway availability (`online` / `offline`)
+- `info` — brush and gateway information used by Home Assistant discovery
+- `link` — BLE connection and Condor session state
+- `state/<product>/<port>` — retained full state of a port
+- `ind/<product>/<port>` — live change indications
+- `cmd` — requests from Home Assistant to the gateway
+- `resp` — responses to those requests
 
-- `battery`
-- `routine`
-- `brushhead`
-- `sonicare`
-- `telemetry`
+The gateway contract, including payloads, ordering and supported commands, is documented in the upstream project:
+
+[MQTT gateway contract](https://github.com/mtheli/philips_sonicare_ble/blob/master/docs/MQTT_GATEWAY.md)
+
+### Legacy MQTT Discovery
+
+The app also retains its older, built-in Home Assistant MQTT Discovery sensors under the configurable legacy base topic (default: `sonicare/hx7410`). This option is enabled by default for backward compatibility.
+
+**When using the `philips_sonicare_ble` integration, disable “Legacy discovery” in the app's MQTT settings.** The integration creates entities from the gateway topics itself; leaving the legacy discovery enabled creates duplicate entities for the same brush.
+
+If you use the app without the community integration, you can leave legacy discovery enabled.
 
 ## MQTT configuration
 
 The gateway supports:
 
-- MQTT host
-- MQTT port
+- MQTT host and port
 - Username/password authentication
 - Optional TLS
-- Configurable base topic
-- Home Assistant MQTT Discovery
+- Configurable legacy base topic
+- Optional legacy Home Assistant MQTT Discovery
 
 Do not commit real MQTT credentials to the repository.
+
+## Screen-off operation
+
+The app runs its BLE connection in an Android foreground service. While a GATT session is active, it uses a bounded `PARTIAL_WAKE_LOCK` so Android can keep the BLE session running when the display is off. The wake lock is refreshed in a throttled manner and has a timeout as a safety limit; it is not intended to keep the phone awake indefinitely.
+
+A Pixel 9 Pro XL test left the phone idle with the display off for more than an hour. After an automatic retry, the gateway connected while Android reported Doze/device-idle state and completed a full 120-second brushing session with the screen locked. The test confirmed an active GATT session in Doze; fresh BLE advertisement discovery after a long idle period is a separate, not-yet-proven case.
 
 ## Android application
 
@@ -89,17 +95,9 @@ The project is built with:
 - Gradle 9.5.x
 - HiveMQ MQTT Client 1.3.10
 
-Minimum Android version: **Android 8.0 / API 26**
+Minimum Android version: **Android 8.0 / API 26**.
 
 Tested with a **Google Pixel 9 Pro XL** and Philips Sonicare HX7410/02.
-
-## Related Home Assistant integration
-
-This project is intended to complement the community **Philips Sonicare BLE Home Assistant integration**:
-
-https://github.com/mtheli/philips_sonicare_ble
-
-The Android gateway does not replace the Home Assistant integration. It provides an alternative transport path when direct Bluetooth from the HA host is not practical.
 
 ## Architecture
 
@@ -112,21 +110,20 @@ The Android gateway does not replace the Home Assistant integration. It provides
              ▼
 ┌─────────────────────────┐
 │ Android Gateway         │
-│ SonicareBleDiagnostic   │
-│                         │
 │ BLE → Condor V4         │
 │ BLE → MQTT              │
+│ Foreground service      │
 └────────────┬────────────┘
              │ Wi-Fi / MQTT
              ▼
 ┌─────────────────────────┐
 │ MQTT Broker             │
 └────────────┬────────────┘
-             │ MQTT Discovery
+             │ MQTT gateway topics
              ▼
 ┌─────────────────────────┐
 │ Home Assistant          │
-│ Philips Sonicare HX7410│
+│ philips_sonicare_ble    │
 └─────────────────────────┘
 ```
 
@@ -147,13 +144,9 @@ Build the debug APK:
 
 ## Release
 
-Current stable release:
+The current main-branch release candidate is **v0.1.36**. A tagged stable release will be published separately after the changes are merged and packaged.
 
-**v0.1.34**
-
-Release tag:
-
-https://github.com/Marthinek/sonicare-android-gateway/releases/tag/v0.1.34
+See [GitHub Releases](https://github.com/Marthinek/sonicare-android-gateway/releases) for published builds.
 
 ## Credits and licensing
 
