@@ -11,8 +11,8 @@ android {
         applicationId = "cz.marthas.sonicareble"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.1.37-reconnect-test"
+        versionCode = 11
+        versionName = "0.1.38-discovery-test"
     }
 
     compileOptions {
