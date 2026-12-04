@@ -454,6 +454,11 @@ class SonicareBleForegroundService : Service() {
                 BluetoothDevice.PHY_LE_1M_MASK,
                 bleCallbackHandler
             )
+            if (gatt == null) {
+                releaseReconnectWakeLock("GATT connect returned null")
+                serviceLog("GATT connect returned null BluetoothGatt")
+                return null
+            }
             bluetoothGatt = gatt
             serviceLog(
                 "GATT connect created from Service context; " +
@@ -469,6 +474,8 @@ class SonicareBleForegroundService : Service() {
 
     @Suppress("MissingPermission")
     fun disconnectGatt() {
+        cancelReconnect()
+        releaseReconnectWakeLock("manual GATT disconnect requested")
         releaseGattWakeLock("manual GATT disconnect requested")
         val gatt = bluetoothGatt ?: return
         serviceLog("GATT disconnect requested by client")
