@@ -4198,25 +4198,6 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     @SuppressLint("MissingPermission")
-    private fun startCondorIdleKeepAliveDiagnostic() {
-        handler.removeCallbacks(condorIdleKeepAliveRunnable)
-        condorIdleKeepAlivePending = false
-        condorIdleKeepAliveCount = 0
-        condorIdleKeepAliveLastResponseAtMs = 0L
-
-        log("")
-        log("=== CONDOR IDLE KEEP-ALIVE ENABLED / APP v$APP_VERSION ===")
-        log("Interval: ${condorIdleKeepAliveIntervalMs / 1000} seconds")
-        log("Method: normal GetProps 1 / Battery")
-        log("Purpose: controlled diagnostic for the observed ~60s idle disconnect")
-
-        handler.postDelayed(
-            condorIdleKeepAliveRunnable,
-            condorIdleKeepAliveIntervalMs
-        )
-    }
-
-    @SuppressLint("MissingPermission")
     private fun sendCondorIdleKeepAlive(gatt: BluetoothGatt) {
         if (bluetoothGatt != gatt || !isGattConnected) {
             log("CONDOR IDLE KEEPALIVE: GATT is no longer connected")
