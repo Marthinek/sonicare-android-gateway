@@ -13,6 +13,7 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Intent
@@ -165,7 +166,7 @@ class SonicareBleForegroundService : Service() {
     }
 
     @Suppress("MissingPermission")
-    fun startBleScan(settings: ScanSettings, delegate: ScanCallback, durationMs: Long, onFinished: () -> Unit): Boolean {
+    fun startBleScan(filters: List<ScanFilter>, settings: ScanSettings, delegate: ScanCallback, durationMs: Long, onFinished: () -> Unit): Boolean {
         val scanner = bluetoothLeScanner ?: run {
             serviceLog("SCAN failed: BluetoothLeScanner is unavailable")
             return false
@@ -192,8 +193,8 @@ class SonicareBleForegroundService : Service() {
             activeScanCallback = delegate
             scanCallbackProxy = proxy
             scanFinishedCallback = onFinished
-            scanner.startScan(null, settings, proxy)
-            serviceLog("BLE scan started by foreground service; duration=${durationMs}ms")
+            scanner.startScan(filters, settings, proxy)
+            serviceLog("BLE filtered scan started by foreground service; filters=${filters.size}; duration=${durationMs}ms")
             val timeout = Runnable { finishManagedScan("scan window elapsed") }
             scanTimeoutRunnable = timeout
             reconnectHandler.postDelayed(timeout, durationMs)
@@ -561,8 +562,8 @@ class SonicareBleForegroundService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("Sonicare BLE Gateway")
-            .setContentText("BLE spojení běží na pozadí")
+            .setContentTitle("Sonicare BLE Gateway v${BuildConfig.VERSION_NAME}")
+            .setContentText("BLE spojení běží na pozadí · v${BuildConfig.VERSION_NAME}")
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
