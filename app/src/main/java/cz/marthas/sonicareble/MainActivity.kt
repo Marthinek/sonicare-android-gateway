@@ -13,6 +13,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -28,6 +29,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.ParcelUuid
 import android.os.Environment
 import android.widget.Button
 import android.widget.CheckBox
@@ -61,7 +63,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "SonicareBLE"
-        private const val APP_VERSION = "0.1.38-discovery-test"
+        private const val APP_VERSION = BuildConfig.VERSION_NAME
 
         private const val PERMISSION_REQUEST_CODE = 1001
         private const val UI_LOG_FLUSH_INTERVAL_MS = 100L
@@ -537,11 +539,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
     // Human-readable record of every successful GetProps response.
     private val condorDiscoveredProps = mutableListOf<String>()
 
-    // Longer active scan window; automatic retries back off when the brush is not advertising.
+    // A filtered 10-second scan is repeated after a short 5-second pause.
+    // This avoids long exponential gaps while the brush is advertising during cleaning.
     private val scanDurationMs = 10_000L
-    private val autoReconnectBaseDelayMs = 15_000L
-    private val autoReconnectMaxDelayMs = 120_000L
-    private var autoReconnectAttempt = 0
+    private val autoReconnectRetryDelayMs = 5_000L
 
     private val timeFormat =
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -1195,7 +1196,12 @@ private var condorDiagLastTxNotificationAtMs = 0L
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setReportDelay(0L)
             .build()
-        log("SCAN settings: LOW_LATENCY, reportDelay=0ms, duration=${scanDurationMs}ms; service-owned timer; live-advertisement-only")
+        val scanFilters = listOf(
+            ScanFilter.Builder()
+                .setServiceUuid(ParcelUuid(CONDOR_SERVICE_UUID))
+                .build()
+        )
+        log("SCAN settings: LOW_LATENCY, reportDelay=0ms, duration=${scanDurationMs}ms; filtered by Condor service UUID=$CONDOR_SERVICE_UUID; service-owned timer")
         val service = bleService
         if (service == null) {
             isScanning = false
@@ -1204,7 +1210,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
             return
         }
         isScanning = true
-        if (!service.startBleScan(scanSettings, scanCallback, scanDurationMs) {
+        if (!service.startBleScan(scanFilters, scanSettings, scanCallback, scanDurationMs) {
                 finishScanWindow()
             }) {
             isScanning = false
@@ -1237,15 +1243,8 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     private fun nextAutoReconnectDelayMs(): Long {
-        val delayMs = when (autoReconnectAttempt) {
-            0 -> autoReconnectBaseDelayMs
-            1 -> autoReconnectBaseDelayMs * 2
-            2 -> autoReconnectBaseDelayMs * 4
-            else -> autoReconnectMaxDelayMs
-        }.coerceAtMost(autoReconnectMaxDelayMs)
-        autoReconnectAttempt = (autoReconnectAttempt + 1).coerceAtMost(3)
-        log("AUTO: reconnect backoff attempt=$autoReconnectAttempt nextDelay=${delayMs}ms")
-        return delayMs
+        log("AUTO: filtered reconnect retry delay=${autoReconnectRetryDelayMs}ms")
+        return autoReconnectRetryDelayMs
     }
 
     private fun scheduleAutoReconnect(delayMs: Long) {
@@ -1433,7 +1432,6 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
                     gattConnectInProgress = false
                     isGattConnected = true
-                    autoReconnectAttempt = 0
                     log(
                         "GATT CONNECTED id=${System.identityHashCode(gatt)}"
                     )
@@ -4185,11 +4183,14 @@ private var condorDiagLastTxNotificationAtMs = 0L
             log("CONDOR: live subscriptions were established before discovery")
             updateStatus("Condor discovery dokončena; live subscriptions aktivní")
 
-            // Controlled diagnostic: send a normal Condor GetProps request
-            // every 5 seconds while idle. This is intentionally more active
-            // than upstream and tests whether valid protocol traffic prevents
-            // the observed ~60-second idle disconnect.
-            startCondorIdleKeepAliveDiagnostic()
+            // The 5-second GetProps experiment returned valid responses but
+            // did not prevent the brush's normal idle disconnect. Keep the
+            // gateway passive while idle and focus on reliable rediscovery.
+            handler.removeCallbacks(condorIdleKeepAliveRunnable)
+            condorIdleKeepAlivePending = false
+            log("")
+            log("=== CONDOR IDLE KEEP-ALIVE DISABLED / APP v$APP_VERSION ===")
+            log("Reason: valid Battery responses did not prevent the brush's idle disconnect")
         } else {
             log("CONDOR: GATT disappeared after discovery")
             updateStatus("Condor discovery dokončena")
