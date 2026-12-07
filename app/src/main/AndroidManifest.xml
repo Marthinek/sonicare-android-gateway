@@ -22,7 +22,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:theme="@style/Theme.SonicareBle"
-        android:label="Sonicare BLE Diagnostic"
+        android:label="${appLabel}"
         android:allowBackup="false"
         android:supportsRtl="true">
 
