@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val appVersionName = "0.1.40-filtered-reconnect-test"
+val appVersionName = "0.1.41-gatt-reconnect-fix"
 
 android {
     buildFeatures {
@@ -16,7 +16,7 @@ android {
         applicationId = "cz.marthas.sonicareble"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
+        versionCode = 14
         versionName = appVersionName
         manifestPlaceholders["appLabel"] = "Sonicare BLE Diagnostic v$appVersionName"
     }
