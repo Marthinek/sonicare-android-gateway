@@ -295,6 +295,18 @@ class SonicareBleForegroundService : Service() {
             serviceLog("RECONNECT WAKELOCK: release failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
+    /**
+     * Ignore late callbacks from a GATT instance that has already disconnected.
+     * Such callbacks must not reacquire the CPU wake lock for an obsolete connection.
+     */
+    private fun refreshGattWakeLockForCurrentGatt(gatt: BluetoothGatt, reason: String) {
+        if (bluetoothGatt === gatt) {
+            refreshGattWakeLock(reason)
+        } else {
+            serviceLog("WAKELOCK: ignored callback from stale GATT object; reason=$reason; gattId=${System.identityHashCode(gatt)}")
+        }
+    }
+
     /** Refresh the bounded CPU wake lock while GATT callbacks are active. */
     private fun refreshGattWakeLock(reason: String) {
         try {
@@ -377,17 +389,22 @@ class SonicareBleForegroundService : Service() {
                         refreshGattWakeLock("GATT connected")
                         releaseReconnectWakeLock("GATT connected; GATT wake lock is active")
                     } else if (newState == BluetoothGatt.STATE_DISCONNECTED) {
+                        // Drop the service-owned reference before forwarding the callback.
+                        // MainActivity closes this disconnected object; clearing it here
+                        // allows the next reconnect attempt to create a fresh BluetoothGatt.
+                        bluetoothGatt = null
+                        serviceLog("GATT reference cleared after disconnect; gattId=${System.identityHashCode(gatt)}")
                         releaseGattWakeLock("GATT disconnected")
                         releaseReconnectWakeLock("GATT disconnected")
                     }
                 } else {
-                    serviceLog("WAKELOCK: ignored state callback from stale GATT object")
+                    serviceLog("GATT: ignored state callback from stale object; gattId=${System.identityHashCode(gatt)}")
                 }
                 gattCallbackDelegate?.onConnectionStateChange(gatt, status, newState)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-                refreshGattWakeLock("services discovered")
+                refreshGattWakeLockForCurrentGatt(gatt, "services discovered")
                 gattCallbackDelegate?.onServicesDiscovered(gatt, status)
             }
 
@@ -397,7 +414,7 @@ class SonicareBleForegroundService : Service() {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
-                refreshGattWakeLock("characteristic read callback")
+                refreshGattWakeLockForCurrentGatt(gatt, "characteristic read callback")
                 gattCallbackDelegate?.onCharacteristicRead(gatt, characteristic, status)
             }
 
@@ -407,7 +424,7 @@ class SonicareBleForegroundService : Service() {
                 value: ByteArray,
                 status: Int
             ) {
-                refreshGattWakeLock("characteristic read callback")
+                refreshGattWakeLockForCurrentGatt(gatt, "characteristic read callback")
                 gattCallbackDelegate?.onCharacteristicRead(gatt, characteristic, value, status)
             }
 
@@ -416,7 +433,7 @@ class SonicareBleForegroundService : Service() {
                 descriptor: BluetoothGattDescriptor,
                 status: Int
             ) {
-                refreshGattWakeLock("descriptor write callback")
+                refreshGattWakeLockForCurrentGatt(gatt, "descriptor write callback")
                 gattCallbackDelegate?.onDescriptorWrite(gatt, descriptor, status)
             }
 
@@ -425,7 +442,7 @@ class SonicareBleForegroundService : Service() {
                 characteristic: BluetoothGattCharacteristic,
                 status: Int
             ) {
-                refreshGattWakeLock("characteristic write callback")
+                refreshGattWakeLockForCurrentGatt(gatt, "characteristic write callback")
                 gattCallbackDelegate?.onCharacteristicWrite(gatt, characteristic, status)
             }
 
@@ -434,7 +451,7 @@ class SonicareBleForegroundService : Service() {
                 gatt: BluetoothGatt,
                 characteristic: BluetoothGattCharacteristic
             ) {
-                refreshGattWakeLock("notification callback")
+                refreshGattWakeLockForCurrentGatt(gatt, "notification callback")
                 gattCallbackDelegate?.onCharacteristicChanged(gatt, characteristic)
             }
 
@@ -443,7 +460,7 @@ class SonicareBleForegroundService : Service() {
                 characteristic: BluetoothGattCharacteristic,
                 value: ByteArray
             ) {
-                refreshGattWakeLock("notification callback")
+                refreshGattWakeLockForCurrentGatt(gatt, "notification callback")
                 gattCallbackDelegate?.onCharacteristicChanged(gatt, characteristic, value)
             }
         }
