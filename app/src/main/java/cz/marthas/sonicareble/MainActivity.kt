@@ -31,7 +31,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.ParcelUuid
 import android.os.Environment
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -40,7 +39,11 @@ import android.widget.TextView
 import android.text.InputType
 import android.provider.MediaStore
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import android.content.res.ColorStateList
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import cz.marthas.sonicareble.condor.CondorMqttGateway
 import cz.marthas.sonicareble.condor.CondorProtocol
 import java.text.SimpleDateFormat
@@ -705,17 +708,50 @@ private var condorDiagLastTxNotificationAtMs = 0L
     }
 
     private fun createUi() {
+        fun dp(value: Int): Int =
+            (value * resources.displayMetrics.density).toInt()
 
-        val root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        // Slightly more space at the top so the controls are comfortably
-        // reachable when the Pixel is held vertically.
-        root.setPadding(24, 48, 24, 24)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(16))
+            setBackgroundColor(getColor(R.color.gateway_icon_background))
+        }
 
-        statusView = TextView(this)
-        statusView.text = "Status: připraven"
-        statusView.textSize = 16f
+        // targetSdk 35+ draws edge-to-edge by default. Keep the content clear
+        // of the status and navigation bars on every screen size/API level.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+            )
+            view.setPadding(
+                dp(20) + systemBars.left,
+                dp(24) + systemBars.top,
+                dp(20) + systemBars.right,
+                dp(16) + systemBars.bottom
+            )
+            windowInsets
+        }
 
+        val titleView = TextView(this).apply {
+            text = "Sonicare BLE Gateway"
+            textSize = 22f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(getColor(R.color.gateway_text_primary))
+        }
+        root.addView(
+            titleView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        statusView = TextView(this).apply {
+            text = "Status: připraven"
+            textSize = 14f
+            setTextColor(getColor(R.color.gateway_accent))
+            setPadding(0, dp(6), 0, dp(2))
+        }
         root.addView(
             statusView,
             LinearLayout.LayoutParams(
@@ -724,11 +760,12 @@ private var condorDiagLastTxNotificationAtMs = 0L
             )
         )
 
-        val versionView = TextView(this)
-        versionView.text = "Sonicare BLE Scanner v$APP_VERSION"
-        versionView.textSize = 12f
-        versionView.setPadding(0, 4, 0, 12)
-
+        val versionView = TextView(this).apply {
+            text = "Verze $APP_VERSION"
+            textSize = 11f
+            setTextColor(getColor(R.color.gateway_text_secondary))
+            setPadding(0, 0, 0, dp(16))
+        }
         root.addView(
             versionView,
             LinearLayout.LayoutParams(
@@ -737,18 +774,65 @@ private var condorDiagLastTxNotificationAtMs = 0L
             )
         )
 
-        val copyButton = Button(this)
-        copyButton.text = "Kopírovat log"
-
-        copyButton.setOnClickListener {
-            copyLogToClipboard()
+        fun compactButton(
+            label: String,
+            primary: Boolean = false,
+            action: () -> Unit
+        ): MaterialButton = MaterialButton(this).apply {
+            text = label
+            isAllCaps = false
+            textSize = 13f
+            minHeight = dp(48)
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = dp(12)
+            setPadding(dp(8), 0, dp(8), 0)
+            backgroundTintList = ColorStateList.valueOf(
+                getColor(
+                    if (primary) R.color.gateway_accent
+                    else R.color.gateway_button
+                )
+            )
+            setTextColor(
+                getColor(
+                    if (primary) R.color.gateway_on_accent
+                    else R.color.gateway_text_primary
+                )
+            )
+            setOnClickListener { action() }
         }
 
-        root.addView(copyButton)
+        fun addButtonRow(first: MaterialButton, second: MaterialButton) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            row.addView(
+                first,
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    marginEnd = dp(6)
+                }
+            )
+            row.addView(
+                second,
+                LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    marginStart = dp(6)
+                }
+            )
+            root.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(48)
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            )
+        }
 
-        val saveInfoButton = Button(this)
-        saveInfoButton.text = "Log uložený v Downloads"
-        saveInfoButton.setOnClickListener {
+        val copyButton = compactButton("Kopírovat log") {
+            copyLogToClipboard()
+        }
+        val saveInfoButton = compactButton("Umístění logu") {
             updateStatus(
                 if (logFileDisplayName.isNotBlank()) {
                     "Log se ukládá do Downloads: $logFileDisplayName"
@@ -757,30 +841,18 @@ private var condorDiagLastTxNotificationAtMs = 0L
                 }
             )
         }
+        addButtonRow(copyButton, saveInfoButton)
 
-        root.addView(saveInfoButton)
-
-        val clearButton = Button(this)
-        clearButton.text = "Vymazat log"
-
-        clearButton.setOnClickListener {
+        val clearButton = compactButton("Vymazat log") {
             logView.text = ""
         }
-
-        root.addView(clearButton)
-
-        val mqttSettingsButton = Button(this)
-        mqttSettingsButton.text = "MQTT nastavení"
-        mqttSettingsButton.setOnClickListener {
+        val mqttSettingsButton = compactButton("MQTT nastavení") {
             showMqttSettingsDialog()
         }
-        root.addView(mqttSettingsButton)
+        addButtonRow(clearButton, mqttSettingsButton)
 
-        val mqttTestButton = Button(this)
-        mqttTestButton.text = "TEST MQTT CONNECTION"
-        mqttTestButton.setOnClickListener {
+        val mqttTestButton = compactButton("TEST MQTT CONNECTION", primary = true) {
             val config = mqttManager.loadConfig()
-
             if (config.host.isBlank()) {
                 showMqttSettingsDialog()
             } else {
@@ -794,16 +866,26 @@ private var condorDiagLastTxNotificationAtMs = 0L
                 }
             }
         }
-        root.addView(mqttTestButton)
+        root.addView(
+            mqttTestButton,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply {
+                bottomMargin = dp(12)
+            }
+        )
 
-        logView = TextView(this)
-        logView.textSize = 12f
-        logView.setTextIsSelectable(true)
-        logView.setPadding(0, 16, 0, 0)
+        logView = TextView(this).apply {
+            textSize = 12f
+            setTextIsSelectable(true)
+            setTextColor(getColor(R.color.gateway_text_primary))
+            setPadding(0, dp(8), 0, 0)
+        }
 
-        val scrollView = ScrollView(this)
-        scrollView.addView(logView)
-
+        val scrollView = ScrollView(this).apply {
+            addView(logView)
+        }
         root.addView(
             scrollView,
             LinearLayout.LayoutParams(
