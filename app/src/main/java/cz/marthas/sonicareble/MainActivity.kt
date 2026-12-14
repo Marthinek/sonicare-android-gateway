@@ -713,6 +713,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(16))
+            setBackgroundColor(getColor(R.color.gateway_icon_background))
         }
 
         val titleView = TextView(this).apply {
