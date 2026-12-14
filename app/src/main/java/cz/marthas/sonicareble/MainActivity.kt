@@ -13,6 +13,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -28,6 +29,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.os.ParcelUuid
 import android.os.Environment
 import android.widget.Button
 import android.widget.CheckBox
@@ -61,7 +63,7 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "SonicareBLE"
-        private const val APP_VERSION = "0.1.36-screenoff-wakelock1"
+        private const val APP_VERSION = BuildConfig.VERSION_NAME
 
         private const val PERMISSION_REQUEST_CODE = 1001
         private const val UI_LOG_FLUSH_INTERVAL_MS = 100L
@@ -280,20 +282,18 @@ class MainActivity : AppCompatActivity() {
     private var logFileDisplayName: String = ""
     private var logFileUri: android.net.Uri? = null
 
+    private val devicePrefs by lazy { getSharedPreferences("sonicare_device", Context.MODE_PRIVATE) }
+    private var preferredDeviceAddress: String?
+        get() = devicePrefs.getString("preferred_device_address", null)
+        set(value) { devicePrefs.edit().putString("preferred_device_address", value).apply() }
+
     private var selectedDevice: BluetoothDevice? = null
     private var isScanning = false
 
     // Automatic foreground mode: keep looking for the Sonicare after launch
     // and reconnect after the toothbrush drops the idle BLE connection.
     private val autoConnectEnabled = true
-    private val autoScanRetryDelayMs = 10_000L
     private var manualDisconnectRequested = false
-    private val autoScanRestartRunnable = Runnable {
-        if (autoConnectEnabled && !isGattConnected && !gattConnectInProgress && !isScanning) {
-            log("AUTO: restarting BLE scan")
-            startScan()
-        }
-    }
 
     /*
      * Condor V4 handshake state.
@@ -539,8 +539,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
     // Human-readable record of every successful GetProps response.
     private val condorDiscoveredProps = mutableListOf<String>()
 
-    private val scanDurationMs = 5_000L
-    private val scanPauseDurationMs = 10_000L
+    // A filtered 10-second scan is repeated after a short 5-second pause.
+    // This avoids long exponential gaps while the brush is advertising during cleaning.
+    private val scanDurationMs = 10_000L
+    private val autoReconnectRetryDelayMs = 5_000L
 
     private val timeFormat =
         SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -597,11 +599,18 @@ private var condorDiagLastTxNotificationAtMs = 0L
                 )
             }
 
-            if (containsCondor ||
+            val preferredAddress = preferredDeviceAddress
+            val isSonicareCandidate = containsCondor ||
                 name?.contains("Sonicare", ignoreCase = true) == true
+            if (isSonicareCandidate &&
+                (preferredAddress == null || device.address.equals(preferredAddress, ignoreCase = true))
             ) {
                 if (selectedDevice == null) {
                     selectedDevice = device
+                    if (preferredAddress == null) {
+                        preferredDeviceAddress = device.address
+                        log("DEVICE: remembered first selected Sonicare address=${device.address}")
+                    }
 
                     log(
                         "SCAN: selected ${device.address} " +
@@ -648,8 +657,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         }
 
         override fun onScanFailed(errorCode: Int) {
-            log("SCAN FAILED: errorCode=$errorCode")
-            stopScan()
+            log("SCAN FAILED: errorCode=$errorCode; foreground service will close the scan window")
         }
     }
 
@@ -1173,33 +1181,27 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
     @SuppressLint("MissingPermission")
     private fun startScan() {
-
         if (!bluetoothAdapter.isEnabled) {
             log("SCAN: Bluetooth is disabled")
             updateStatus("Bluetooth je vypnutý")
             return
         }
-
         selectedDevice = null
-
         stopScan()
-
+        bleService?.cancelReconnect()
         log("")
         log("=== BLE SCAN START ===")
-
         updateStatus("Skenuji BLE...  [Scanner v$APP_VERSION]")
-
         val scanSettings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setReportDelay(0L)
             .build()
-
-        log(
-                "SCAN settings: LOW_POWER, reportDelay=0ms, " +
-                    "duration=${scanDurationMs}ms; pause=${scanPauseDurationMs}ms; " +
-                    "bonded fallback enabled"
-            )
-
+        val scanFilters = listOf(
+            ScanFilter.Builder()
+                .setServiceUuid(ParcelUuid(CONDOR_SERVICE_UUID))
+                .build()
+        )
+        log("SCAN settings: LOW_LATENCY, reportDelay=0ms, duration=${scanDurationMs}ms; filtered by Condor service UUID=$CONDOR_SERVICE_UUID; service-owned timer")
         val service = bleService
         if (service == null) {
             isScanning = false
@@ -1207,111 +1209,59 @@ private var condorDiagLastTxNotificationAtMs = 0L
             updateStatus("BLE služba není připojena")
             return
         }
-
-        if (!service.startBleScan(scanSettings, scanCallback)) {
+        isScanning = true
+        if (!service.startBleScan(scanFilters, scanSettings, scanCallback, scanDurationMs) {
+                finishScanWindow()
+            }) {
             isScanning = false
             log("SCAN: foreground service could not start BLE scan")
             updateStatus("Nepodařilo se spustit BLE skenování")
-            return
         }
-
-        isScanning = true
-
-        handler.postDelayed({
-            if (!isScanning) {
-                return@postDelayed
-            }
-
-            stopScan()
-
-            // A bonded Sonicare may currently be connected by another Philips
-            // app/service and therefore may not be advertising at all. In that
-            // case the normal BLE scanner cannot report it. Use the bonded LE
-            // device list only as a fallback when the scan found nothing.
-            if (selectedDevice == null) {
-                selectBondedSonicareFallback()
-            }
-
-            if (selectedDevice != null) {
-                updateStatus(
-                    "Nalezeno zařízení: ${selectedDevice?.address}"
-                )
-
-                if (autoConnectEnabled &&
-                    bluetoothGatt == null &&
-                    !gattConnectInProgress
-                ) {
-                    log("AUTO: scan finished with device -> starting GATT connect")
-                    connectSelectedDevice()
-                }
-            } else if (autoConnectEnabled) {
-                updateStatus("Sonicare nenalezena – další scan za ${scanPauseDurationMs} ms")
-                log("AUTO: no Sonicare found -> waiting ${scanPauseDurationMs} ms before next scan")
-                handler.postDelayed(autoScanRestartRunnable, scanPauseDurationMs)
-            } else {
-                updateStatus("Sonicare nenalezena")
-            }
-        }, scanDurationMs)
     }
 
-    @SuppressLint("MissingPermission")
-    private fun selectBondedSonicareFallback() {
+    private fun finishScanWindow() {
+        if (!isScanning) return
+        isScanning = false
+        log("=== BLE SCAN WINDOW COMPLETE ===")
+        if (selectedDevice == null) {
+            log("SCAN: no live Sonicare advertisement; skipping GATT connect")
+        }
         if (selectedDevice != null) {
-            return
-        }
-
-        val bondedDevices = try {
-            bluetoothAdapter.bondedDevices
-        } catch (e: SecurityException) {
-            log("SCAN fallback: BLUETOOTH_CONNECT permission denied")
-            return
-        } catch (e: Exception) {
-            log("SCAN fallback: cannot read bonded devices: ${e.message}")
-            return
-        }
-
-        if (bondedDevices.isEmpty()) {
-            log("SCAN fallback: no bonded Bluetooth devices")
-            return
-        }
-
-        log("SCAN fallback: checking ${bondedDevices.size} bonded device(s)")
-
-        val candidate = bondedDevices.firstOrNull { device ->
-            val name = try {
-                device.name
-            } catch (_: SecurityException) {
-                null
+            updateStatus("Nalezeno zařízení: ${selectedDevice?.address}")
+            if (autoConnectEnabled && bluetoothGatt == null && !gattConnectInProgress) {
+                log("AUTO: scan finished with preferred device -> starting GATT connect")
+                connectSelectedDevice()
             }
-
-            name?.contains("Sonicare", ignoreCase = true) == true ||
-                name?.contains("Philips", ignoreCase = true) == true
-        }
-
-        if (candidate != null) {
-            selectedDevice = candidate
-
-            val name = try {
-                candidate.name
-            } catch (_: SecurityException) {
-                null
-            }
-
-            log(
-                "SCAN fallback: bonded Sonicare selected -> " +
-                    "${candidate.address} name=${name ?: "<null>"}"
-            )
-            log(
-                "SCAN fallback: device may currently be connected by " +
-                    "another Philips service and therefore not advertising"
-            )
-
-            updateStatus(
-                "Nalezena spárovaná Sonicare: " +
-                    "${name ?: "Philips Sonicare"} (${candidate.address})"
-            )
+        } else if (autoConnectEnabled) {
+            val retryDelayMs = nextAutoReconnectDelayMs()
+            updateStatus("Sonicare nenalezena – další scan za ${retryDelayMs / 1000}s")
+            log("AUTO: no live Sonicare advertisement -> retry scan in ${retryDelayMs} ms")
+            scheduleAutoReconnect(retryDelayMs)
         } else {
-            log("SCAN fallback: no bonded Sonicare/Philips device found")
+            updateStatus("Sonicare nenalezena")
+        }
+    }
+
+    private fun nextAutoReconnectDelayMs(): Long {
+        log("AUTO: filtered reconnect retry delay=${autoReconnectRetryDelayMs}ms")
+        return autoReconnectRetryDelayMs
+    }
+
+    private fun scheduleAutoReconnect(delayMs: Long) {
+        val service = bleService
+        if (service == null) {
+            log("AUTO: cannot schedule reconnect; foreground service is not bound")
+            return
+        }
+        service.scheduleReconnect(delayMs) {
+            if (autoConnectEnabled && !manualDisconnectRequested && !isGattConnected &&
+                !gattConnectInProgress && !isScanning
+            ) {
+                log("AUTO: service timer -> restarting active BLE scan")
+                startScan()
+            } else {
+                log("AUTO: service timer fired but reconnect conditions are not met")
+            }
         }
     }
 
@@ -1354,6 +1304,8 @@ private var condorDiagLastTxNotificationAtMs = 0L
             updateStatus("Nejdříve spusť Scan")
             return
         }
+
+        preferredDeviceAddress = device.address
 
         if (gattConnectInProgress) {
             log("CONNECT: connection already in progress - ignoring second request")
@@ -1411,7 +1363,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
 
         log("GATT: disconnect requested")
         manualDisconnectRequested = true
-        handler.removeCallbacks(autoScanRestartRunnable)
+        bleService?.cancelReconnect()
 
         gattConnectInProgress = false
 
@@ -1610,9 +1562,10 @@ private var condorDiagLastTxNotificationAtMs = 0L
                         !manualDisconnectRequested &&
                         !(status == 257 && condorStage <= 3 && !condorEarlyConnectRetryUsed)
                     ) {
-                        handler.removeCallbacks(autoScanRestartRunnable)
-                        log("AUTO: GATT disconnected -> scan again in ${autoScanRetryDelayMs} ms")
-                        handler.postDelayed(autoScanRestartRunnable, autoScanRetryDelayMs)
+                        bleService?.cancelReconnect()
+                        val retryDelayMs = nextAutoReconnectDelayMs()
+                        log("AUTO: GATT disconnected -> service scan again in ${retryDelayMs} ms")
+                        scheduleAutoReconnect(retryDelayMs)
                     }
 
                     // The first connection can occasionally die with GATT_ERROR
@@ -1635,7 +1588,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
                         log("Condor stage=$condorStage")
                         log("Waiting ${condorEarlyConnectRetryDelayMs} ms before retry")
 
-                        handler.postDelayed({
+                        bleService?.scheduleReconnect(condorEarlyConnectRetryDelayMs) {
                             if (
                                 retryDevice != null &&
                                 bluetoothGatt == null &&
@@ -1648,7 +1601,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
                             } else {
                                 log("CONDOR retry: skipped; GATT state changed")
                             }
-                        }, condorEarlyConnectRetryDelayMs)
+                        }
                     }
                 }
             }
@@ -4230,43 +4183,18 @@ private var condorDiagLastTxNotificationAtMs = 0L
             log("CONDOR: live subscriptions were established before discovery")
             updateStatus("Condor discovery dokončena; live subscriptions aktivní")
 
-            // v0.1.31 diagnostic run: deliberately do NOT start the
-            // artificial 5-second GetProps keep-alive. The previous runs
-            // proved that the keep-alive did not prevent the BLE ACL
-            // disconnect, and it also introduced extra traffic that was not
-            // present in the upstream Home Assistant implementation.
+            // The 5-second GetProps experiment returned valid responses but
+            // did not prevent the brush's normal idle disconnect. Keep the
+            // gateway passive while idle and focus on reliable rediscovery.
+            handler.removeCallbacks(condorIdleKeepAliveRunnable)
+            condorIdleKeepAlivePending = false
             log("")
-            log("=== CONDOR IDLE KEEP-ALIVE DISABLED (v0.1.31) ===")
-            log("No artificial GetProps 1 / Battery probes will be sent")
-            log("Reason: compare a clean upstream-like idle connection")
+            log("=== CONDOR IDLE KEEP-ALIVE DISABLED / APP v$APP_VERSION ===")
+            log("Reason: valid Battery responses did not prevent the brush's idle disconnect")
         } else {
             log("CONDOR: GATT disappeared after discovery")
             updateStatus("Condor discovery dokončena")
         }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startCondorIdleKeepAliveDiagnostic() {
-        // Disabled in v0.1.31. Kept as a diagnostic helper so the old code
-        // remains easy to restore for a controlled comparison if needed.
-        log("CONDOR IDLE KEEP-ALIVE: DISABLED in v$APP_VERSION")
-        handler.removeCallbacks(condorIdleKeepAliveRunnable)
-        condorIdleKeepAlivePending = false
-        return
-        condorIdleKeepAliveCount = 0
-        condorIdleKeepAliveLastResponseAtMs = 0L
-
-        log("")
-        log("=== CONDOR IDLE KEEP-ALIVE DIAGNOSTIC v2 / APP v$APP_VERSION ===")
-        log("Interval: ${condorIdleKeepAliveIntervalMs / 1000} seconds")
-        log("Method: normal GetProps 1 / Battery")
-        log("Purpose: determine whether 257 occurs after a quiet interval")
-        log("IMPORTANT: this is intentionally more aggressive than v0.1.25")
-
-        handler.postDelayed(
-            condorIdleKeepAliveRunnable,
-            condorIdleKeepAliveIntervalMs
-        )
     }
 
     @SuppressLint("MissingPermission")
@@ -4847,7 +4775,7 @@ private var condorDiagLastTxNotificationAtMs = 0L
         handler.removeCallbacks(condorIdleWatchdogRunnable)
         handler.removeCallbacks(condorIdleKeepAliveRunnable)
         condorIdleKeepAlivePending = false
-        handler.removeCallbacks(autoScanRestartRunnable)
+        bleService?.cancelReconnect()
 
         stopScan()
 
