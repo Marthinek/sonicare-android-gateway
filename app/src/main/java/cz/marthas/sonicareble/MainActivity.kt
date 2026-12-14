@@ -42,6 +42,8 @@ import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import android.content.res.ColorStateList
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import cz.marthas.sonicareble.condor.CondorMqttGateway
 import cz.marthas.sonicareble.condor.CondorProtocol
 import java.text.SimpleDateFormat
@@ -713,6 +715,21 @@ private var condorDiagLastTxNotificationAtMs = 0L
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(16))
             setBackgroundColor(getColor(R.color.gateway_icon_background))
+        }
+
+        // targetSdk 35+ draws edge-to-edge by default. Keep the content clear
+        // of the status and navigation bars on every screen size/API level.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+            )
+            view.setPadding(
+                dp(20) + systemBars.left,
+                dp(24) + systemBars.top,
+                dp(20) + systemBars.right,
+                dp(16) + systemBars.bottom
+            )
+            windowInsets
         }
 
         val titleView = TextView(this).apply {
