@@ -31,7 +31,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.os.ParcelUuid
 import android.os.Environment
-import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
