@@ -2,4 +2,10 @@
 <resources>
     <color name="black">#000000</color>
     <color name="white">#FFFFFF</color>
+    <color name="gateway_icon_background">#0B1F2A</color>
+    <color name="gateway_accent">#35D0B3</color>
+    <color name="gateway_on_accent">#06231F</color>
+    <color name="gateway_button">#183441</color>
+    <color name="gateway_text_primary">#E9F5F4</color>
+    <color name="gateway_text_secondary">#91A9AE</color>
 </resources>
